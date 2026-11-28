@@ -238,14 +238,6 @@ async def seed_default_models(session: AsyncSession):
             supports_vision=False,
             is_active=True
         ),
-        # OpenRouter Gemma 4 31B Free
-        ModelCatalog(
-            id="google/gemma-4-31b-it:free",
-            provider="openrouter",
-            display_name="💎 Gemma 4 31B (Google / Free)",
-            supports_vision=False,
-            is_active=True
-        ),
     ]
 
     for model in defaults:
@@ -254,7 +246,11 @@ async def seed_default_models(session: AsyncSession):
             session.add(model)
 
     # Retired models: move existing chats to the fallback model, then delete from the catalog
-    retired_ids = ("nvidia/nemotron-3.5-lightning:free", "gemini-2.0-flash")
+    retired_ids = (
+        "nvidia/nemotron-3.5-lightning:free",
+        "gemini-2.0-flash",
+        "google/gemma-4-31b-it:free",
+    )
     fallback_id = "openrouter/free"
     await session.flush()
     await session.execute(
