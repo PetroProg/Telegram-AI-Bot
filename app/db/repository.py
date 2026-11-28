@@ -246,14 +246,6 @@ async def seed_default_models(session: AsyncSession):
             supports_vision=False,
             is_active=True
         ),
-        # Google Gemini (Supports Vision / Multimodal)
-        ModelCatalog(
-            id="gemini-2.0-flash",
-            provider="gemini",
-            display_name="📸 Gemini 2.0 Flash (Multimodal & Vision)",
-            supports_vision=True,
-            is_active=True
-        ),
     ]
 
     for model in defaults:
@@ -262,7 +254,7 @@ async def seed_default_models(session: AsyncSession):
             session.add(model)
 
     # Retired models: move existing chats to the fallback model, then delete from the catalog
-    retired_ids = ("nvidia/nemotron-3.5-lightning:free",)
+    retired_ids = ("nvidia/nemotron-3.5-lightning:free", "gemini-2.0-flash")
     fallback_id = "openrouter/free"
     await session.flush()
     await session.execute(

@@ -25,11 +25,8 @@ class GeminiProvider(BaseLLMProvider):
         if not self.api_key:
             raise ValueError("GEMINI_API_KEY is not configured in .env")
 
-        clean_model = model_id.replace("gemini-", "").replace("gemini/", "")
         # Normalize model identifier
-        if "2.0-flash" in model_id:
-            api_model = "gemini-2.0-flash"
-        elif "1.5-pro" in model_id:
+        if "1.5-pro" in model_id:
             api_model = "gemini-1.5-pro"
         else:
             api_model = "gemini-1.5-flash"

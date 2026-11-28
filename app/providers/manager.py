@@ -1,7 +1,6 @@
 import logging
 from typing import List, Optional
 
-from app.core.config import settings
 from app.db.models import ModelCatalog
 from app.providers.base import BaseLLMProvider, ChatTurn
 from app.providers.gemini import GeminiProvider
@@ -38,18 +37,13 @@ class ProviderManager:
     ) -> str:
         """
         Executes model inference. If has_image is True and current model is text-only,
-        executes Smart Vision Routing (temporarily delegates to Gemini or OpenRouter Vision).
+        executes Smart Vision Routing (delegates to OpenRouter free router).
         """
         if has_image and not model.supports_vision:
             logger.info(f"Model '{model.id}' is text-only. Routing photo to Vision model...")
-            # Route to Gemini if key available, otherwise OpenRouter Vision
-            if settings.GEMINI_API_KEY:
-                vision_provider = self.gemini
-                vision_model = "gemini-2.0-flash"
-            else:
-                vision_provider = self.openrouter
-                # OpenRouter free router picks a free model that supports image input
-                vision_model = "openrouter/free"
+            vision_provider = self.openrouter
+            # OpenRouter free router picks a free model that supports image input
+            vision_model = "openrouter/free"
 
             try:
                 return await vision_provider.generate_response(
