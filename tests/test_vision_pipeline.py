@@ -222,6 +222,36 @@ class VisionPipelineManagerTests(unittest.IsolatedAsyncioTestCase):
         # OpenRouter must only have been called once (for Step 1 OCR), never as silent Step 2 fallback
         self.assertEqual(mgr.openrouter.generate_with_meta.await_count, 1)
 
+    async def test_step1_retries_once_on_empty_vision_response(self):
+        mgr = ProviderManager()
+        mgr.openrouter.generate_with_meta = AsyncMock(
+            side_effect=[
+                GenerationResult(text="", actual_model="meta/muse-ember-1.1:free", provider="openrouter"),
+                GenerationResult(
+                    text="Recovered OCR text",
+                    actual_model="nvidia/nemotron-3.5-super-vl:free",
+                    provider="openrouter",
+                ),
+            ]
+        )
+        mgr.horde.generate_with_meta = AsyncMock(
+            return_value=GenerationResult(text="Final Qwen answer", actual_model="qwen-uncensored", provider="horde")
+        )
+        model = SimpleNamespace(id="horde/qwen", provider="horde", supports_vision=False)
+        res = await mgr.generate(
+            model=model,
+            messages=[ChatTurn(role="user", content="explain", image_bytes=JPEG_BYTES)],
+            has_image=True,
+        )
+        self.assertEqual(mgr.openrouter.generate_with_meta.await_count, 2)
+        first_call = mgr.openrouter.generate_with_meta.call_args_list[0].kwargs
+        second_call = mgr.openrouter.generate_with_meta.call_args_list[1].kwargs
+        self.assertEqual(first_call["reasoning"], {"enabled": False})
+        self.assertEqual(second_call["reasoning"], {"effort": "low"})
+        self.assertEqual(first_call["max_tokens"], 4096)
+        self.assertEqual(res.vision_model, "nvidia/nemotron-3.5-super-vl:free")
+        self.assertEqual(res.text, "Final Qwen answer")
+
 
 class TelegramFooterFormattingTests(unittest.IsolatedAsyncioTestCase):
     def test_format_routing_footer_variants(self):

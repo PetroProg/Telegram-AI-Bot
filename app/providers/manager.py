@@ -109,17 +109,35 @@ class ProviderManager:
                 content=VISION_EXTRACTION_USER_PROMPT,
                 image_bytes=image_bytes,
             )
-            vision_res = await self.openrouter.generate_with_meta(
-                model_id="openrouter/free",
-                messages=[vision_turn],
-                system_prompt=VISION_EXTRACTION_SYSTEM_PROMPT,
-                temperature=0.1,
-                max_tokens=1024,
+            vision_res = None
+            extracted_text = ""
+            ocr_attempts = (
+                {"enabled": False},
+                {"effort": "low"},
             )
+            for attempt_idx, reasoning_cfg in enumerate(ocr_attempts, start=1):
+                vision_res = await self.openrouter.generate_with_meta(
+                    model_id="openrouter/free",
+                    messages=[vision_turn],
+                    system_prompt=VISION_EXTRACTION_SYSTEM_PROMPT,
+                    temperature=0.1,
+                    max_tokens=4096,
+                    reasoning=reasoning_cfg,
+                )
+                extracted_text = self._truncate_vision_text(vision_res.text)
+                if extracted_text:
+                    break
+                logger.warning(
+                    "Step 1 (Vision OCR) attempt %d returned empty text (model='%s').",
+                    attempt_idx,
+                    vision_res.actual_model,
+                )
 
-            extracted_text = self._truncate_vision_text(vision_res.text)
             if not extracted_text:
-                raise RuntimeError("OpenRouter Vision вернул пустое описание изображения.")
+                model_hint = vision_res.actual_model if vision_res else "openrouter/free"
+                raise RuntimeError(
+                    f"OpenRouter Vision ({model_hint}) вернул пустое описание изображения. Попробуй повторить отправку."
+                )
 
             logger.info(
                 "Step 1 (Vision OCR) completed via '%s' (%d chars). Forwarding to '%s'...",

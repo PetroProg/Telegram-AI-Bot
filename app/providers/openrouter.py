@@ -63,7 +63,8 @@ class OpenRouterProvider(BaseLLMProvider):
         system_prompt: Optional[str] = None,
         *,
         temperature: float = 0.7,
-        max_tokens: int = 2048,
+        max_tokens: int = 4096,
+        reasoning: Optional[Dict[str, Any]] = None,
     ) -> GenerationResult:
         if not self.api_key:
             raise ValueError("OPENROUTER_API_KEY is not configured in .env")
@@ -89,12 +90,14 @@ class OpenRouterProvider(BaseLLMProvider):
         for msg in messages:
             formatted_messages.append(self._format_message(msg))
 
-        payload = {
+        payload: Dict[str, Any] = {
             "model": clean_model,
             "messages": formatted_messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
+        if reasoning is not None:
+            payload["reasoning"] = reasoning
 
         timeout = httpx.Timeout(connect=10.0, read=75.0, write=30.0, pool=10.0)
         async with httpx.AsyncClient(timeout=timeout) as client:
@@ -117,6 +120,21 @@ class OpenRouterProvider(BaseLLMProvider):
 
             actual_model = str(data.get("model") or clean_model)
             reply = clean_model_response(raw_content or "")
+            if not reply:
+                finish_reason = choices[0].get("finish_reason")
+                rtok = (
+                    (data.get("usage") or {})
+                    .get("completion_tokens_details", {})
+                    .get("reasoning_tokens")
+                )
+                has_refusal = bool(choices[0].get("message", {}).get("refusal"))
+                logger.warning(
+                    "OpenRouter returned empty content: model='%s', finish_reason=%s, reasoning_tokens=%s, has_refusal=%s",
+                    actual_model,
+                    finish_reason,
+                    rtok,
+                    has_refusal,
+                )
             return GenerationResult(
                 text=reply,
                 actual_model=actual_model,
