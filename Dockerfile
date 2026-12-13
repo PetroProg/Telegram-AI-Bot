@@ -6,15 +6,17 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     TZ=Europe/Zurich
 
-# Install required system dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
     tzdata \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd -g 1000 appgroup \
+    && useradd -u 1000 -g appgroup -m -s /usr/sbin/nologin appuser
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY . .
+COPY --chown=appuser:appgroup app/ ./app/
+
+USER appuser
 
 CMD ["python", "-m", "app.main"]
