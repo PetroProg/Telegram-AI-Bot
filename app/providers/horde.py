@@ -6,7 +6,7 @@ import httpx
 
 from app.core.config import settings
 from app.core.text_utils import clean_model_response
-from app.providers.base import BaseLLMProvider, ChatTurn
+from app.providers.base import BaseLLMProvider, ChatTurn, GenerationResult
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +45,8 @@ REFUSAL_MARKERS = (
 
 
 class AIHordeProvider(BaseLLMProvider):
+    provider_name: str = "horde"
+
     def __init__(self, api_key: Optional[str] = None):
         self.api_key = api_key or settings.AI_HORDE_API_KEY or "0000000000"
         self.base_url = "https://aihorde.net/api/v2"
@@ -240,12 +242,12 @@ class AIHordeProvider(BaseLLMProvider):
             "Попробуйте через минуту или переключите модель чата на OpenRouter через меню /chats."
         )
 
-    async def generate_response(
+    async def generate_with_meta(
         self,
         model_id: str,
         messages: List[ChatTurn],
         system_prompt: Optional[str] = None,
-    ) -> str:
+    ) -> GenerationResult:
         headers = {
             "apikey": self.api_key,
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
@@ -272,17 +274,40 @@ class AIHordeProvider(BaseLLMProvider):
                 "",
             )
             last_reply = ""
+            last_model = model_id
             for attempt, (family, group_models) in enumerate(family_groups[:3], start=1):
                 reply, used_model = await self._submit_and_poll(
                     client, headers, group_models, family, messages, system_prompt
                 )
                 last_reply = reply
+                last_model = used_model or model_id
                 is_echo_or_empty = (not reply) or (last_user_text and reply.strip() == last_user_text)
                 if not is_echo_or_empty and not self._is_refusal(reply):
-                    return reply
+                    return GenerationResult(
+                        text=reply,
+                        actual_model=last_model,
+                        provider=self.provider_name,
+                    )
 
                 logger.warning(
                     f"AI Horde model '{used_model}' (attempt {attempt}) returned refusal/echo/empty. Retrying with next model group..."
                 )
 
-            return last_reply
+            return GenerationResult(
+                text=last_reply,
+                actual_model=last_model,
+                provider=self.provider_name,
+            )
+
+    async def generate_response(
+        self,
+        model_id: str,
+        messages: List[ChatTurn],
+        system_prompt: Optional[str] = None,
+    ) -> str:
+        result = await self.generate_with_meta(
+            model_id=model_id,
+            messages=messages,
+            system_prompt=system_prompt,
+        )
+        return result.text

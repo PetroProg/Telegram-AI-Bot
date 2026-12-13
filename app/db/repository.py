@@ -181,6 +181,17 @@ async def add_message(
     return msg
 
 
+async def update_message_content(
+    session: AsyncSession,
+    message_id: uuid.UUID,
+    content: str,
+) -> None:
+    await session.execute(
+        update(Message).where(Message.id == message_id).values(content=content)
+    )
+    await session.commit()
+
+
 async def get_chat_telegram_message_ids(
     session: AsyncSession,
     chat_id: uuid.UUID
@@ -235,7 +246,7 @@ async def seed_default_models(session: AsyncSession):
             id="openrouter/free",
             provider="openrouter",
             display_name="🌐 OpenRouter Auto (100% Free)",
-            supports_vision=False,
+            supports_vision=True,
             is_active=True
         ),
     ]
@@ -244,6 +255,8 @@ async def seed_default_models(session: AsyncSession):
         existing = await session.get(ModelCatalog, model.id)
         if not existing:
             session.add(model)
+        elif existing.supports_vision != model.supports_vision:
+            existing.supports_vision = model.supports_vision
 
     # Retired models: move existing chats to the fallback model, then delete from the catalog
     retired_ids = (

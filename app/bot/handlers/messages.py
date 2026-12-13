@@ -11,11 +11,14 @@ from app.core.config import settings
 from app.core.text_utils import clean_model_response, markdown_to_html
 from app.db.session import async_session_factory
 from app.db import repository
-from app.providers.base import ChatTurn
-from app.providers.manager import provider_manager
+from app.providers.base import ChatTurn, GenerationResult
+from app.providers.manager import VisionPipelineStep2Error, provider_manager
 
 logger = logging.getLogger(__name__)
 router = Router(name="messages")
+
+MAX_STORED_OCR_CHARS = 1500
+MAX_ERROR_OCR_PREVIEW_CHARS = 2500
 
 
 async def keep_typing(bot: Bot, chat_id: int, stop_event: asyncio.Event):
@@ -31,7 +34,33 @@ async def keep_typing(bot: Bot, chat_id: int, stop_event: asyncio.Event):
             pass
 
 
-async def edit_or_send_response(status_msg: Message, response_text: str) -> Optional[Message]:
+def format_routing_footer(result: GenerationResult, has_image: bool) -> Optional[str]:
+    """
+    Returns an HTML footer line indicating which model(s) handled the request
+    when Vision routing, image handling, or a fallback occurred.
+    """
+    if result.routed_via_vision_pipeline:
+        vision_name = html.escape(result.vision_model or "openrouter/free")
+        actual_name = html.escape(result.actual_model)
+        return (
+            f"📸 <i>Фото: OpenRouter Vision (<code>{vision_name}</code>) "
+            f"→ Ответ: <code>{actual_name}</code></i>"
+        )
+    if result.fallback_used:
+        reason = html.escape(result.fallback_reason or "fallback")
+        actual_name = html.escape(result.actual_model)
+        return f"⚠️ <i>Фолбэк ({reason}): <code>{actual_name}</code></i>"
+    if has_image:
+        actual_name = html.escape(result.actual_model)
+        return f"📸 <i>Модель: <code>{actual_name}</code></i>"
+    return None
+
+
+async def edit_or_send_response(
+    status_msg: Message,
+    response_text: str,
+    footer_html: Optional[str] = None,
+) -> Optional[Message]:
     """
     Edits the temporary status message with the HTML-formatted response.
     If longer than 4096 characters, edits status_msg into a preview and attaches
@@ -41,12 +70,13 @@ async def edit_or_send_response(status_msg: Message, response_text: str) -> Opti
     if not cleaned:
         cleaned = "(Пустой ответ от модели)"
 
-    html_text = markdown_to_html(cleaned)
+    body_html = markdown_to_html(cleaned)
+    full_html = f"{body_html}\n\n{footer_html}" if footer_html else body_html
 
-    if len(html_text) <= 4096:
+    if len(full_html) <= 4096:
         try:
             return await status_msg.edit_text(
-                html_text,
+                full_html,
                 parse_mode="HTML",
                 disable_web_page_preview=True,
             )
@@ -56,8 +86,10 @@ async def edit_or_send_response(status_msg: Message, response_text: str) -> Opti
             except Exception:
                 return await status_msg.answer(cleaned[:4096])
     else:
+        footer_block = f"\n\n{footer_html}" if footer_html else ""
         preview_html = (
             markdown_to_html(cleaned[:300] + "...")
+            + footer_block
             + "\n\n📄 <i>Полный ответ превысил лимит Telegram (4096 симв.) и прикреплен в файле ниже:</i>"
         )
         try:
@@ -127,7 +159,7 @@ async def handle_user_text(message: Message, bot: Bot):
 
     try:
         # 4. Generate response
-        response_text = await provider_manager.generate(
+        result = await provider_manager.generate(
             model=model,
             messages=turns,
             system_prompt=sys_prompt,
@@ -135,13 +167,14 @@ async def handle_user_text(message: Message, bot: Bot):
         )
 
         # 5. Edit status message into formatted response
-        sent_msg = await edit_or_send_response(status_msg, response_text)
+        footer_html = format_routing_footer(result, has_image=False)
+        sent_msg = await edit_or_send_response(status_msg, result.text, footer_html=footer_html)
 
-        # 6. Save assistant response with its telegram_message_id
+        # 6. Save assistant response (clean text without UI footer)
         bot_msg_id = sent_msg.message_id if sent_msg else status_msg.message_id
         async with async_session_factory() as session:
             await repository.add_message(
-                session, chat_id, role="assistant", content=response_text, telegram_message_id=bot_msg_id
+                session, chat_id, role="assistant", content=result.text, telegram_message_id=bot_msg_id
             )
 
     except Exception as e:
@@ -166,8 +199,8 @@ async def handle_user_photo(message: Message, bot: Bot):
         if not active_chat:
             await message.answer(
                 "⚠️ У тебя нет активного диалога.\n"
-                "Создай чат через **➕ Новый чат**, чтобы отправить фото!",
-                parse_mode="Markdown"
+                "Создай чат через <b>➕ Новый чат</b>, чтобы отправить фото!",
+                parse_mode="HTML"
             )
             return
 
@@ -176,7 +209,7 @@ async def handle_user_photo(message: Message, bot: Bot):
         sys_prompt = active_chat.system_prompt
 
         # Save user message with telegram_message_id
-        await repository.add_message(
+        user_msg = await repository.add_message(
             session, chat_id, role="user", content=caption, has_image=True, telegram_message_id=message.message_id
         )
         try:
@@ -212,22 +245,69 @@ async def handle_user_photo(message: Message, bot: Bot):
     stop_event = asyncio.Event()
     typing_task = asyncio.create_task(keep_typing(bot, message.chat.id, stop_event))
 
+    model_label = html.escape(model.display_name if model else "выбранная модель")
+
+    async def on_stage_change(stage: str) -> None:
+        stage_texts = {
+            "vision_extract": "⏳ <i>Шаг 1/2: Распознаю изображение (OpenRouter Vision)...</i>",
+            "text_generate": f"⏳ <i>Шаг 2/2: Генерирую ответ ({model_label})...</i>",
+        }
+        next_text = stage_texts.get(stage)
+        if not next_text:
+            return
+        try:
+            await status_msg.edit_text(next_text, parse_mode="HTML")
+        except Exception:
+            pass
+
     try:
-        response_text = await provider_manager.generate(
+        result = await provider_manager.generate(
             model=model,
             messages=turns,
             system_prompt=sys_prompt,
-            has_image=True
+            has_image=True,
+            on_stage_change=on_stage_change,
         )
 
-        sent_msg = await edit_or_send_response(status_msg, response_text)
+        # Persist compact OCR context onto the user message so follow-up text turns keep image context
+        if result.vision_extracted_text:
+            snippet = result.vision_extracted_text[:MAX_STORED_OCR_CHARS]
+            if len(result.vision_extracted_text) > MAX_STORED_OCR_CHARS:
+                snippet = snippet.rstrip() + "..."
+            enriched_content = f"{caption}\n\n[Изображение]:\n{snippet}"
+            try:
+                async with async_session_factory() as session:
+                    await repository.update_message_content(session, user_msg.id, enriched_content)
+            except Exception:
+                logger.exception("Failed to enrich user photo message with OCR context")
+
+        footer_html = format_routing_footer(result, has_image=True)
+        sent_msg = await edit_or_send_response(status_msg, result.text, footer_html=footer_html)
         bot_msg_id = sent_msg.message_id if sent_msg else status_msg.message_id
 
         async with async_session_factory() as session:
             await repository.add_message(
-                session, chat_id, role="assistant", content=response_text, telegram_message_id=bot_msg_id
+                session, chat_id, role="assistant", content=result.text, telegram_message_id=bot_msg_id
             )
 
+    except VisionPipelineStep2Error as e:
+        logger.exception("Step 2 text model failed after Vision OCR")
+        ocr_preview = e.extracted_text[:MAX_ERROR_OCR_PREVIEW_CHARS]
+        if len(e.extracted_text) > MAX_ERROR_OCR_PREVIEW_CHARS:
+            ocr_preview = ocr_preview.rstrip() + "..."
+        err_html = (
+            f"❌ <b>Шаг 2 не удался ({model_label}):</b>\n"
+            f"<code>{html.escape(str(e))}</code>\n\n"
+            f"📸 <i>Распознанный текст с фото (OpenRouter Vision: "
+            f"<code>{html.escape(e.vision_model)}</code>):</i>\n"
+            f"<pre>{html.escape(ocr_preview)}</pre>"
+        )
+        try:
+            await status_msg.edit_text(err_html[:4096], parse_mode="HTML")
+        except Exception:
+            await message.answer(
+                f"❌ Шаг 2 не удался: {e}\n\nРаспознанный текст:\n{ocr_preview}"[:4096]
+            )
     except Exception as e:
         logger.exception("Error processing photo with model")
         err_html = f"❌ <b>Ошибка при обработке фото:</b>\n<code>{html.escape(str(e))}</code>"
