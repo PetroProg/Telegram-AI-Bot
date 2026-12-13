@@ -296,5 +296,58 @@ class TelegramFooterFormattingTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("OpenRouter Vision", preview_arg)
 
 
+
+class AIHordeSelectionTests(unittest.IsolatedAsyncioTestCase):
+    def test_exclude_tiny_models_keeps_moe_and_large(self):
+        from app.providers.horde import AIHordeProvider
+
+        self.assertTrue(AIHordeProvider._is_excluded_model("koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1"))
+        self.assertTrue(AIHordeProvider._is_excluded_model("Qwen3-4B-abliterated"))
+        self.assertFalse(AIHordeProvider._is_excluded_model("koboldcpp/Qwen3.5-35B-A3B-heretic-v2"))
+        self.assertFalse(AIHordeProvider._is_excluded_model("koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic"))
+        self.assertFalse(AIHordeProvider._is_excluded_model("koboldcpp/Rocinante-X-12B"))
+
+    def test_score_prefers_capable_qwen_over_low_limit_stheno(self):
+        from app.providers.horde import AIHordeProvider
+
+        horde = AIHordeProvider(api_key="0000000000")
+        horde._model_caps = {
+            "koboldcpp/L3-8B-Stheno-v3.2-Q8_0": (240, 8192),
+            "koboldcpp/Qwen3.5-35B-A3B-heretic-v2": (3072, 32768),
+            "koboldcpp/Rocinante-X-12B": (1024, 32768),
+        }
+        candidates = [
+            {"name": "koboldcpp/L3-8B-Stheno-v3.2-Q8_0", "count": 1, "eta": 4},
+            {"name": "koboldcpp/Rocinante-X-12B", "count": 2, "eta": 8},
+            {"name": "koboldcpp/Qwen3.5-35B-A3B-heretic-v2", "count": 2, "eta": 29},
+        ]
+        candidates.sort(key=horde._score_model, reverse=True)
+        self.assertEqual(candidates[0]["name"], "koboldcpp/Qwen3.5-35B-A3B-heretic-v2")
+
+    async def test_failover_to_next_family_group_on_no_eligible_worker(self):
+        from app.providers.horde import AIHordeProvider
+
+        horde = AIHordeProvider(api_key="0000000000")
+        horde._get_active_models = AsyncMock(
+            return_value=[
+                "koboldcpp/L3-8B-Stheno-v3.2",
+                "koboldcpp/Qwen3.5-35B-A3B-heretic-v2",
+            ]
+        )
+        horde._submit_and_poll = AsyncMock(
+            side_effect=[
+                RuntimeError('AI Horde submit error: {"rc":"NoEligibleWorker"}'),
+                ("Ответ от Qwen 3.5", "koboldcpp/Qwen3.5-35B-A3B-heretic-v2"),
+            ]
+        )
+        res = await horde.generate_with_meta(
+            model_id="horde/qwen-2.5-72b-uncensored",
+            messages=[ChatTurn(role="user", content="ping 10.30.1.1")],
+        )
+        self.assertEqual(res.text, "Ответ от Qwen 3.5")
+        self.assertEqual(res.actual_model, "koboldcpp/Qwen3.5-35B-A3B-heretic-v2")
+        self.assertEqual(horde._submit_and_poll.await_count, 2)
+
+
 if __name__ == "__main__":
     unittest.main()
