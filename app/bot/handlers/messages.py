@@ -8,6 +8,7 @@ from aiogram.types import Message, BufferedInputFile
 from aiogram.enums import ChatAction
 
 from app.core.config import settings
+from app.core.logger import sanitize_secrets
 from app.core.text_utils import clean_model_response, markdown_to_html
 from app.db.session import async_session_factory
 from app.db import repository
@@ -179,11 +180,11 @@ async def handle_user_text(message: Message, bot: Bot):
 
     except Exception as e:
         logger.exception("Error generating response")
-        err_html = f"❌ <b>Ошибка при обращении к нейросети:</b>\n<code>{html.escape(str(e))}</code>"
+        err_html = f"❌ <b>Ошибка при обращении к нейросети:</b>\n<code>{html.escape(sanitize_secrets(str(e)))}</code>"
         try:
             await status_msg.edit_text(err_html, parse_mode="HTML")
         except Exception:
-            await message.answer(f"❌ Ошибка при обращении к нейросети:\n{e}")
+            await message.answer(f"❌ Ошибка при обращении к нейросети:\n{sanitize_secrets(str(e))}")
     finally:
         stop_event.set()
         await typing_task
@@ -297,7 +298,7 @@ async def handle_user_photo(message: Message, bot: Bot):
             ocr_preview = ocr_preview.rstrip() + "..."
         err_html = (
             f"❌ <b>Шаг 2 не удался ({model_label}):</b>\n"
-            f"<code>{html.escape(str(e))}</code>\n\n"
+            f"<code>{html.escape(sanitize_secrets(str(e)))}</code>\n\n"
             f"📸 <i>Распознанный текст с фото (OpenRouter Vision: "
             f"<code>{html.escape(e.vision_model)}</code>):</i>\n"
             f"<pre>{html.escape(ocr_preview)}</pre>"
@@ -306,15 +307,15 @@ async def handle_user_photo(message: Message, bot: Bot):
             await status_msg.edit_text(err_html[:4096], parse_mode="HTML")
         except Exception:
             await message.answer(
-                f"❌ Шаг 2 не удался: {e}\n\nРаспознанный текст:\n{ocr_preview}"[:4096]
+                f"❌ Шаг 2 не удался: {sanitize_secrets(str(e))}\n\nРаспознанный текст:\n{ocr_preview}"[:4096]
             )
     except Exception as e:
         logger.exception("Error processing photo with model")
-        err_html = f"❌ <b>Ошибка при обработке фото:</b>\n<code>{html.escape(str(e))}</code>"
+        err_html = f"❌ <b>Ошибка при обработке фото:</b>\n<code>{html.escape(sanitize_secrets(str(e)))}</code>"
         try:
             await status_msg.edit_text(err_html, parse_mode="HTML")
         except Exception:
-            await message.answer(f"❌ Ошибка при обработке фото:\n{e}")
+            await message.answer(f"❌ Ошибка при обработке фото:\n{sanitize_secrets(str(e))}")
     finally:
         stop_event.set()
         await typing_task

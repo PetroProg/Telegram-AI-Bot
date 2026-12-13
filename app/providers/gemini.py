@@ -31,7 +31,8 @@ class GeminiProvider(BaseLLMProvider):
         else:
             api_model = "gemini-1.5-flash"
 
-        url = f"{self.base_url}/{api_model}:generateContent?key={self.api_key}"
+        url = f"{self.base_url}/{api_model}:generateContent"
+        headers = {"x-goog-api-key": self.api_key, "Content-Type": "application/json"}
 
         contents = []
         for msg in messages:
@@ -72,7 +73,7 @@ class GeminiProvider(BaseLLMProvider):
 
         async with httpx.AsyncClient(timeout=60.0) as client:
             for attempt in range(max_retries):
-                resp = await client.post(url, json=payload)
+                resp = await client.post(url, headers=headers, json=payload)
                 if resp.status_code == 200:
                     data = resp.json()
                     candidates = data.get("candidates", [])
@@ -88,7 +89,8 @@ class GeminiProvider(BaseLLMProvider):
                     backoff *= 2
                     continue
 
-                logger.error(f"Gemini API error {resp.status_code}: {resp.text}")
-                raise RuntimeError(f"Gemini API error {resp.status_code}: {resp.text}")
+                err_snippet = resp.text[:500]
+                logger.error("Gemini API error %s: %s", resp.status_code, err_snippet)
+                raise RuntimeError(f"Gemini API error {resp.status_code}: {err_snippet}")
 
         raise RuntimeError("Gemini API rate limit exceeded after multiple retries.")
